@@ -1,0 +1,231 @@
+version: 2
+
+models:
+  - name: dim_countries
+    description: >
+      Dimensional country table — the primary analytical asset for country-level analysis.
+      Built directly on stg_countries, this model enriches the clean staging data with
+      derived business attributes: a population size bucket (tiny/small/medium/large),
+      a boolean large-country flag based on area, and a short region code.
+
+      Materialized as TABLE in DEV.ANALYTICS, so downstream BI tools and queries hit a
+      physical table rather than a view chain. Refreshed on every dbt run.
+
+      Grain: one row per country/territory (250 rows, keyed on cca2).
+      Upstream: stg_countries (DEV.STAGING)
+      Downstream: ad-hoc analytics, BI dashboards, agg_regions
+    columns:
+      - name: cca2
+        description: >
+          ISO 3166-1 alpha-2 two-letter country code — primary key of this table.
+          Uppercased. Examples: 'US', 'GB', 'DE'
+        tests:
+          - not_null
+          - unique
+      - name: cca3
+        description: >
+          ISO 3166-1 alpha-3 three-letter country code.
+          Uppercased. Examples: 'USA', 'GBR', 'DEU'
+        tests:
+          - not_null
+      - name: name
+        description: "Common country name (trimmed). Examples: 'United States', 'Germany'"
+        tests:
+          - not_null
+      - name: official_name
+        description: >
+          Official/formal country name. May be significantly different from the common name.
+          Examples: 'United States of America', 'Federal Republic of Germany'
+      - name: region
+        description: >
+          Broad world region. Values: 'Africa', 'Americas', 'Antarctic', 'Asia',
+          'Europe', 'Oceania'
+      - name: subregion
+        description: >
+          More granular geographic sub-region. May be null for Antarctic territories.
+          Examples: 'Western Europe', 'South America', 'Southeast Asia'
+      - name: capital
+        description: "Primary capital city. Null for uninhabited territories."
+      - name: population
+        description: >
+          Estimated country population as an integer. Ranges from 0 (uninhabited
+          territories) to ~1.4 billion.
+        tests:
+          - not_null
+      - name: area
+        description: >
+          Country land area in square kilometres (float). May be null for some
+          territories. Russia is largest at ~17.1M km².
+      - name: _loaded_at
+        description: "UTC timestamp when the source row was loaded into DEV.RAW by dlt"
+      - name: _dbt_updated_at
+        description: "UTC timestamp when dbt last materialized this model (current_timestamp())"
+      - name: population_bucket
+        description: >
+          Derived population size tier based on population:
+            'tiny'   → population < 1,000,000
+            'small'  → 1,000,000 ≤ population < 10,000,000
+            'medium' → 10,000,000 ≤ population < 100,000,000
+            'large'  → population ≥ 100,000,000
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['tiny', 'small', 'medium', 'large']
+      - name: is_large_country
+        description: >
+          Boolean flag — true if the country's area exceeds 1,000,000 sq km.
+        tests:
+          - not_null
+      - name: region_code
+        description: >
+          First 3 characters of region, uppercased. Examples: 'EUR', 'AFR', 'AME'
+
+  - name: agg_regions
+    description: >
+      Region-level rollup of country statistics. Provides summary metrics
+      per region × subregion combination.
+
+      Note: un_member_count and independent_count are not available — the underlying
+      raw data did not include those boolean flags.
+
+      Materialized as TABLE in DEV.ANALYTICS.
+      Grain: one row per (region, subregion) combination (25 rows).
+      Upstream: stg_countries (DEV.STAGING)
+    columns:
+      - name: region
+        description: "World region. Part of the composite natural key."
+        tests:
+          - not_null
+      - name: subregion
+        description: "Sub-region. Part of the composite natural key."
+      - name: country_count
+        description: "Number of countries/territories in this region × subregion group"
+        tests:
+          - not_null
+      - name: total_population
+        description: "Sum of population across all countries in the group"
+        tests:
+          - not_null
+      - name: avg_area
+        description: "Average land area in sq km across countries in the group"
+
+  - name: fct_country_indicators
+    description: >
+      Wide-format fact table joining country geography (stg_countries) with World Bank
+      development indicators (stg_world_bank_indicators). The World Bank long-format data
+      is pivoted to one row per country before joining — each indicator becomes its own
+      column. Left join ensures all 250 countries are present even if they have no World
+      Bank data (indicator columns will be null in that case).
+
+      Key analytical uses: cross-country comparisons of GDP, health, and education;
+      segmenting countries by income tier; computing population density; joining to
+      agg_region_development for regional benchmarks.
+
+      Materialized as TABLE in DEV.ANALYTICS.
+      Grain: one row per country (250 rows, keyed on cca3).
+      Upstream: stg_countries, stg_world_bank_indicators
+      Downstream: agg_region_development, BI dashboards
+    columns:
+      - name: cca3
+        description: "ISO 3166-1 alpha-3 country code — primary key"
+        tests:
+          - not_null
+          - unique
+      - name: cca2
+        description: "ISO 3166-1 alpha-2 country code"
+      - name: name
+        description: "Common country name"
+        tests:
+          - not_null
+      - name: region
+        description: "Broad world region (from stg_countries)"
+      - name: subregion
+        description: "Sub-region (from stg_countries)"
+      - name: capital
+        description: "Primary capital city (from stg_countries)"
+      - name: area
+        description: "Land area in sq km (from stg_countries)"
+      - name: gdp_per_capita
+        description: >
+          GDP per capita in current USD (World Bank: NY.GDP.PCAP.CD).
+          Null if the World Bank has no data for this country.
+      - name: population
+        description: >
+          Total population (World Bank: SP.POP.TOTL).
+          Null if no World Bank data. Note: may differ from stg_countries population
+          (different source and vintage).
+      - name: life_expectancy
+        description: >
+          Life expectancy at birth in years (World Bank: SP.DYN.LE00.IN).
+          Available for 261 countries; null only for territories not tracked by WB.
+      - name: mortality_rate_under5
+        description: >
+          Under-5 mortality rate per 1,000 live births (World Bank: SH.DYN.MORT).
+          Available for ~240 countries.
+      - name: literacy_rate
+        description: >
+          Adult literacy rate — % of people aged 15+ who can read and write
+          (World Bank: SE.ADT.LITR.ZS). Sparse: only ~54 countries report this.
+      - name: population_density
+        description: >
+          Derived: World Bank population / country area (from stg_countries).
+          People per square kilometre, rounded to 2 decimal places.
+          Null if population is null or area is null/zero.
+      - name: gdp_bucket
+        description: >
+          Derived income tier based on GDP per capita (USD):
+            'High Income'   → gdp_per_capita ≥ 40,000
+            'Upper Middle'  → 10,000 ≤ gdp_per_capita < 40,000
+            'Lower Middle'  → 2,000 ≤ gdp_per_capita < 10,000
+            'Low Income'    → gdp_per_capita < 2,000
+            null            → no GDP data available
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['High Income', 'Upper Middle', 'Lower Middle', 'Low Income']
+
+  - name: agg_region_development
+    description: >
+      Region × subregion aggregation of World Bank development indicators from
+      fct_country_indicators. Provides regional benchmarks for GDP, health, education,
+      and population metrics. AVG functions ignore null values, so regional averages
+      reflect only countries with available data for each indicator.
+
+      Materialized as TABLE in DEV.ANALYTICS.
+      Grain: one row per (region, subregion) combination (matches agg_regions).
+      Upstream: fct_country_indicators
+    columns:
+      - name: region
+        description: "World region — part of the composite primary key"
+        tests:
+          - not_null
+      - name: subregion
+        description: "Sub-region — part of the composite primary key"
+        tests:
+          - not_null
+      - name: country_count
+        description: "Number of countries in this region × subregion group"
+        tests:
+          - not_null
+      - name: avg_gdp_per_capita
+        description: >
+          Average GDP per capita (USD) across countries with non-null GDP data in the group.
+          Null if no countries in the group have GDP data.
+      - name: avg_life_expectancy
+        description: >
+          Average life expectancy at birth (years) across countries with non-null data.
+      - name: avg_mortality_rate
+        description: >
+          Average under-5 mortality rate (per 1,000 live births) across the group.
+      - name: avg_literacy_rate
+        description: >
+          Average adult literacy rate (%) across countries with non-null data.
+          Sparse — many subregions may be null due to low WB coverage.
+      - name: total_population
+        description: >
+          Sum of World Bank population across all countries in the group.
+          Null if no countries in the group have WB population data.
+      - name: avg_population_density
+        description: >
+          Average population density (people per km²) across countries in the group.

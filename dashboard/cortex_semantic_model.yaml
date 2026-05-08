@@ -1,0 +1,739 @@
+# NOTE: All base_table references and verified_queries point to DEV.ANALYTICS.
+# This is intentional — the global development dataset is environment-agnostic
+# (identical data in DEV/TEST/PROD via dbt promotion), so a single semantic
+# model pointing to DEV is sufficient. Cortex Analyst runs account-level and
+# the DEV tables are always the freshest source of truth.
+
+name: global_development_platform
+description: >
+  Semantic model for the Global Development Dashboard. Covers 250 countries
+  with World Bank economic and health indicators, regional aggregations, and
+  country-level dimensional attributes. Use this model to answer questions about
+  GDP, population, life expectancy, mortality, literacy, and regional comparisons.
+
+tables:
+
+  # ---------------------------------------------------------------------------
+  # FCT_COUNTRY_INDICATORS — one row per country, enriched with WB indicators
+  # ---------------------------------------------------------------------------
+  - name: country_indicators
+    description: >
+      Fact table with one row per country (250 total). Contains ISO identifiers,
+      geographic attributes, and the most recent available World Bank indicators:
+      GDP per capita, population, life expectancy, child mortality, and literacy.
+      Also includes derived fields: population density and income bucket.
+    base_table:
+      database: DEV
+      schema: ANALYTICS
+      table: FCT_COUNTRY_INDICATORS
+
+    dimensions:
+      - name: country_code_alpha3
+        synonyms:
+          - cca3
+          - iso alpha-3
+          - three-letter country code
+          - country code
+        description: ISO 3166-1 alpha-3 country code (primary key). E.g. USA, CHN, BRA.
+        expr: cca3
+        data_type: TEXT
+        unique: true
+        sample_values:
+          - USA
+          - CHN
+          - BRA
+          - DEU
+          - NGA
+
+      - name: country_code_alpha2
+        synonyms:
+          - cca2
+          - iso alpha-2
+          - two-letter country code
+        description: ISO 3166-1 alpha-2 country code. E.g. US, CN, BR.
+        expr: cca2
+        data_type: TEXT
+        sample_values:
+          - US
+          - CN
+          - BR
+          - DE
+          - NG
+
+      - name: country_name
+        synonyms:
+          - name
+          - country
+          - nation
+        description: Common English country name. E.g. United States, China, Brazil.
+        expr: name
+        data_type: TEXT
+        sample_values:
+          - United States
+          - China
+          - Brazil
+          - Germany
+          - Nigeria
+
+      - name: region
+        synonyms:
+          - continent
+          - world region
+        description: >
+          World region. One of: Africa, Americas, Antarctic, Asia, Europe, Oceania.
+        expr: region
+        data_type: TEXT
+        sample_values:
+          - Africa
+          - Americas
+          - Asia
+          - Europe
+          - Oceania
+
+      - name: subregion
+        synonyms:
+          - sub-region
+          - geographic subregion
+        description: >
+          More granular geographic grouping within a region.
+          E.g. Western Europe, Eastern Africa, South-Eastern Asia.
+        expr: subregion
+        data_type: TEXT
+        sample_values:
+          - Western Europe
+          - Eastern Africa
+          - South-Eastern Asia
+          - South America
+          - Northern America
+
+      - name: capital
+        synonyms:
+          - capital city
+        description: Name of the country's capital city.
+        expr: capital
+        data_type: TEXT
+        sample_values:
+          - Washington D.C.
+          - Beijing
+          - Brasília
+          - Berlin
+          - Abuja
+
+      - name: income_group
+        synonyms:
+          - gdp bucket
+          - income bracket
+          - income category
+          - income level
+          - wealth category
+        description: >
+          World Bank income classification based on GNI per capita.
+          One of: High Income, Upper Middle, Lower Middle, Low Income.
+        expr: gdp_bucket
+        data_type: TEXT
+        sample_values:
+          - High Income
+          - Upper Middle
+          - Lower Middle
+          - Low Income
+
+    measures:
+      - name: area_sq_km
+        synonyms:
+          - area
+          - land area
+          - size
+          - square kilometers
+        description: Total land area in square kilometers.
+        expr: area
+        data_type: NUMBER
+        default_aggregation: sum
+
+      - name: gdp_per_capita_usd
+        synonyms:
+          - gdp per capita
+          - gdp
+          - income per person
+          - economic output per person
+          - gdp per person
+        description: >
+          GDP per capita in current USD (World Bank indicator NY.GDP.PCAP.CD).
+          Most recent available year.
+        expr: gdp_per_capita
+        data_type: NUMBER
+        default_aggregation: avg
+
+      - name: population
+        synonyms:
+          - population size
+          - number of people
+          - inhabitants
+          - residents
+        description: >
+          Total population (World Bank indicator SP.POP.TOTL). Most recent year.
+        expr: population
+        data_type: NUMBER
+        default_aggregation: sum
+
+      - name: life_expectancy_years
+        synonyms:
+          - life expectancy
+          - average lifespan
+          - years at birth
+          - longevity
+        description: >
+          Life expectancy at birth in years (World Bank SP.DYN.LE00.IN).
+          Higher is better.
+        expr: life_expectancy
+        data_type: NUMBER
+        default_aggregation: avg
+
+      - name: under5_mortality_rate
+        synonyms:
+          - child mortality
+          - mortality rate
+          - under-5 mortality
+          - child death rate
+        description: >
+          Under-5 mortality rate per 1,000 live births (World Bank SH.DYN.MORT).
+          Lower is better. Available for most countries.
+        expr: mortality_rate_under5
+        data_type: NUMBER
+        default_aggregation: avg
+
+      - name: literacy_rate_pct
+        synonyms:
+          - literacy rate
+          - adult literacy
+          - literacy
+          - "% literate"
+        description: >
+          Adult literacy rate, % of population 15+ (World Bank SE.ADT.LITR.ZS).
+          Sparse: available for ~54 countries only. NULL means no data, not 0%.
+        expr: literacy_rate
+        data_type: NUMBER
+        default_aggregation: avg
+
+      - name: population_density
+        synonyms:
+          - density
+          - people per sq km
+          - population per km2
+          - crowding
+        description: >
+          Population per square kilometer (derived: population / area).
+        expr: population_density
+        data_type: NUMBER
+        default_aggregation: avg
+
+      - name: country_count
+        synonyms:
+          - number of countries
+          - count of countries
+          - how many countries
+          - countries
+        description: >
+          Count of distinct countries matching the current filter or grouping.
+        expr: cca3
+        data_type: NUMBER
+        default_aggregation: count_distinct
+
+      - name: pct_high_income_countries
+        synonyms:
+          - high income percentage
+          - share of high income countries
+          - proportion of wealthy countries
+          - percent high income
+          - high income fraction
+        description: >
+          Percentage of countries classified as High Income out of all countries
+          in the current filter. Sourced from ANALYTICS.METRICS layer.
+          Formula: COUNT(CASE WHEN gdp_bucket = 'High Income' THEN 1 END) * 100.0 / COUNT(*).
+        expr: >
+          ROUND(
+            COUNT(CASE WHEN gdp_bucket = 'High Income' THEN 1 END) * 100.0
+            / NULLIF(COUNT(*), 0),
+            2
+          )
+        data_type: NUMBER
+        default_aggregation: avg
+
+      - name: pct_low_income_countries
+        synonyms:
+          - low income percentage
+          - share of low income countries
+          - proportion of poor countries
+          - percent low income
+          - low income fraction
+        description: >
+          Percentage of countries classified as Low Income out of all countries
+          in the current filter. Sourced from ANALYTICS.METRICS layer.
+          Formula: COUNT(CASE WHEN gdp_bucket = 'Low Income' THEN 1 END) * 100.0 / COUNT(*).
+        expr: >
+          ROUND(
+            COUNT(CASE WHEN gdp_bucket = 'Low Income' THEN 1 END) * 100.0
+            / NULLIF(COUNT(*), 0),
+            2
+          )
+        data_type: NUMBER
+        default_aggregation: avg
+
+      - name: global_avg_gdp_per_capita
+        synonyms:
+          - world average gdp
+          - global gdp per capita
+          - worldwide average income
+          - mean global gdp
+          - global average gdp
+        description: >
+          Global average GDP per capita across all countries with available data.
+          Equivalent to avg_gdp_per_capita with no filters applied.
+          Sourced from ANALYTICS.METRICS layer.
+        expr: gdp_per_capita
+        data_type: NUMBER
+        default_aggregation: avg
+
+      - name: global_avg_life_expectancy
+        synonyms:
+          - world average life expectancy
+          - global lifespan
+          - worldwide average longevity
+          - mean global life expectancy
+          - global average life expectancy
+        description: >
+          Global average life expectancy across all countries with available data.
+          Equivalent to life_expectancy_years with no filters applied.
+          Sourced from ANALYTICS.METRICS layer.
+        expr: life_expectancy
+        data_type: NUMBER
+        default_aggregation: avg
+
+  # ---------------------------------------------------------------------------
+  # DIM_COUNTRIES — country dimension with metadata and bucketed attributes
+  # ---------------------------------------------------------------------------
+  - name: countries
+    description: >
+      Country dimension table with 250 rows. One row per country. Includes ISO
+      codes, official and common names, regional attributes, and derived
+      categorical fields (population bucket, large country flag, region code).
+      Join to country_indicators on cca3.
+    base_table:
+      database: DEV
+      schema: ANALYTICS
+      table: DIM_COUNTRIES
+
+    dimensions:
+      - name: cca2
+        synonyms:
+          - iso alpha-2
+          - two-letter code
+        description: ISO 3166-1 alpha-2 country code.
+        expr: cca2
+        data_type: TEXT
+        sample_values:
+          - US
+          - CN
+          - GB
+          - FR
+          - ZA
+
+      - name: cca3
+        synonyms:
+          - iso alpha-3
+          - three-letter code
+        description: ISO 3166-1 alpha-3 country code.
+        expr: cca3
+        data_type: TEXT
+        unique: true
+        sample_values:
+          - USA
+          - CHN
+          - GBR
+          - FRA
+          - ZAF
+
+      - name: common_name
+        synonyms:
+          - name
+          - country name
+          - country
+        description: Common English name of the country.
+        expr: name
+        data_type: TEXT
+        sample_values:
+          - United States
+          - China
+          - United Kingdom
+          - France
+          - South Africa
+
+      - name: official_name
+        synonyms:
+          - full name
+          - formal name
+          - official country name
+        description: Official/formal name of the country.
+        expr: official_name
+        data_type: TEXT
+        sample_values:
+          - United States of America
+          - People's Republic of China
+          - United Kingdom of Great Britain and Northern Ireland
+
+      - name: region
+        synonyms:
+          - continent
+          - world region
+        description: >
+          World region: Africa, Americas, Antarctic, Asia, Europe, Oceania.
+        expr: region
+        data_type: TEXT
+        sample_values:
+          - Africa
+          - Americas
+          - Asia
+          - Europe
+          - Oceania
+
+      - name: subregion
+        synonyms:
+          - sub-region
+        description: Geographic subregion within a region.
+        expr: subregion
+        data_type: TEXT
+
+      - name: capital
+        synonyms:
+          - capital city
+        description: Country capital city.
+        expr: capital
+        data_type: TEXT
+
+      - name: population_bucket
+        synonyms:
+          - population size category
+          - population tier
+          - country size by population
+        description: >
+          Population tier: tiny (< 1M), small (1-10M), medium (10-100M),
+          large (> 100M).
+        expr: population_bucket
+        data_type: TEXT
+        sample_values:
+          - tiny
+          - small
+          - medium
+          - large
+
+      - name: is_large_country
+        synonyms:
+          - large country
+          - big country flag
+          - over 100 million people
+        description: >
+          TRUE if population > 100 million. Derived boolean flag.
+        expr: is_large_country
+        data_type: BOOLEAN
+
+      - name: region_code
+        synonyms:
+          - 3-char region code
+          - region abbreviation
+        description: >
+          3-character region abbreviation. E.g. EUR (Europe), AFR (Africa),
+          AME (Americas), ASI (Asia), OCE (Oceania), ANT (Antarctic).
+        expr: region_code
+        data_type: TEXT
+        sample_values:
+          - EUR
+          - AFR
+          - AME
+          - ASI
+          - OCE
+
+    measures:
+      - name: population
+        synonyms:
+          - population count
+          - number of people
+        description: Total population.
+        expr: population
+        data_type: NUMBER
+        default_aggregation: sum
+
+      - name: area_sq_km
+        synonyms:
+          - area
+          - land area
+          - size in km2
+        description: Land area in square kilometers.
+        expr: area
+        data_type: NUMBER
+        default_aggregation: sum
+
+  # ---------------------------------------------------------------------------
+  # AGG_REGION_DEVELOPMENT — pre-aggregated by region × subregion, WB metrics
+  # ---------------------------------------------------------------------------
+  - name: region_development
+    description: >
+      Pre-aggregated table with one row per region/subregion combination (25 rows).
+      Contains average World Bank development indicators: GDP per capita,
+      life expectancy, child mortality, literacy rate, population density,
+      and total population. Use for regional comparisons without joins.
+    base_table:
+      database: DEV
+      schema: ANALYTICS
+      table: AGG_REGION_DEVELOPMENT
+
+    dimensions:
+      - name: region
+        synonyms:
+          - continent
+          - world region
+        description: >
+          World region: Africa, Americas, Antarctic, Asia, Europe, Oceania.
+        expr: region
+        data_type: TEXT
+        sample_values:
+          - Africa
+          - Americas
+          - Asia
+          - Europe
+          - Oceania
+
+      - name: subregion
+        synonyms:
+          - sub-region
+          - geographic grouping
+        description: Geographic subregion within a region.
+        expr: subregion
+        data_type: TEXT
+        sample_values:
+          - Western Europe
+          - Eastern Africa
+          - South-Eastern Asia
+          - Northern America
+          - South America
+
+    measures:
+      - name: country_count
+        synonyms:
+          - number of countries
+          - count of countries
+          - how many countries
+        description: Number of countries in this region/subregion.
+        expr: country_count
+        data_type: NUMBER
+        default_aggregation: sum
+
+      - name: avg_gdp_per_capita
+        synonyms:
+          - average gdp per capita
+          - mean gdp per capita
+          - regional gdp
+          - economic development
+          - average income
+        description: >
+          Average GDP per capita (USD) across countries in this subregion.
+          World Bank NY.GDP.PCAP.CD.
+        expr: avg_gdp_per_capita
+        data_type: NUMBER
+        default_aggregation: avg
+
+      - name: avg_life_expectancy
+        synonyms:
+          - average life expectancy
+          - mean lifespan
+          - regional life expectancy
+        description: >
+          Average life expectancy at birth (years) across countries in this subregion.
+        expr: avg_life_expectancy
+        data_type: NUMBER
+        default_aggregation: avg
+
+      - name: avg_mortality_rate
+        synonyms:
+          - average child mortality
+          - average under-5 mortality
+          - regional mortality
+        description: >
+          Average under-5 mortality rate per 1,000 live births in this subregion.
+          Lower is better.
+        expr: avg_mortality_rate
+        data_type: NUMBER
+        default_aggregation: avg
+
+      - name: avg_literacy_rate
+        synonyms:
+          - average literacy
+          - regional literacy rate
+          - mean literacy
+        description: >
+          Average adult literacy rate (%) for countries with available data
+          in this subregion.
+        expr: avg_literacy_rate
+        data_type: NUMBER
+        default_aggregation: avg
+
+      - name: total_population
+        synonyms:
+          - regional population
+          - subregion population
+          - total people
+        description: Total population across all countries in this subregion.
+        expr: total_population
+        data_type: NUMBER
+        default_aggregation: sum
+
+      - name: avg_population_density
+        synonyms:
+          - average density
+          - regional density
+          - people per km2
+        description: Average population density (people per sq km) in this subregion.
+        expr: avg_population_density
+        data_type: NUMBER
+        default_aggregation: avg
+
+  # ---------------------------------------------------------------------------
+  # AGG_REGIONS — lightweight region × subregion rollup with counts and totals
+  # ---------------------------------------------------------------------------
+  - name: regions
+    description: >
+      Lightweight aggregation table with one row per region/subregion (25 rows).
+      Contains country counts, total population, and average area. Use for
+      quick population and size comparisons by geography without joins.
+    base_table:
+      database: DEV
+      schema: ANALYTICS
+      table: AGG_REGIONS
+
+    dimensions:
+      - name: region
+        synonyms:
+          - continent
+          - world region
+        description: >
+          World region: Africa, Americas, Antarctic, Asia, Europe, Oceania.
+        expr: region
+        data_type: TEXT
+        sample_values:
+          - Africa
+          - Americas
+          - Asia
+          - Europe
+          - Oceania
+
+      - name: subregion
+        synonyms:
+          - sub-region
+          - geographic grouping
+        description: Geographic subregion within a region.
+        expr: subregion
+        data_type: TEXT
+
+    measures:
+      - name: country_count
+        synonyms:
+          - number of countries
+          - count of countries
+          - how many countries
+        description: Number of countries in this region/subregion.
+        expr: country_count
+        data_type: NUMBER
+        default_aggregation: sum
+
+      - name: total_population
+        synonyms:
+          - regional population
+          - total people
+          - population sum
+        description: Total population across all countries in this subregion.
+        expr: total_population
+        data_type: NUMBER
+        default_aggregation: sum
+
+      - name: avg_area
+        synonyms:
+          - average country size
+          - mean land area
+          - average area
+        description: Average land area in sq km per country in this subregion.
+        expr: avg_area
+        data_type: NUMBER
+        default_aggregation: avg
+
+
+# ---------------------------------------------------------------------------
+# Verified queries — example questions with known-good SQL
+# ---------------------------------------------------------------------------
+verified_queries:
+  - name: highest_gdp_per_capita
+    question: Which country has the highest GDP per capita?
+    sql: >
+      SELECT name, gdp_per_capita
+      FROM DEV.ANALYTICS.FCT_COUNTRY_INDICATORS
+      WHERE gdp_per_capita IS NOT NULL
+      ORDER BY gdp_per_capita DESC
+      LIMIT 1;
+
+  - name: top10_population
+    question: What are the 10 most populous countries?
+    sql: >
+      SELECT name, population
+      FROM DEV.ANALYTICS.FCT_COUNTRY_INDICATORS
+      ORDER BY population DESC NULLS LAST
+      LIMIT 10;
+
+  - name: avg_life_expectancy_by_region
+    question: What is the average life expectancy by region?
+    sql: >
+      SELECT region, AVG(life_expectancy) AS avg_life_expectancy
+      FROM DEV.ANALYTICS.FCT_COUNTRY_INDICATORS
+      WHERE life_expectancy IS NOT NULL
+      GROUP BY region
+      ORDER BY avg_life_expectancy DESC;
+
+  - name: lowest_child_mortality
+    question: Which region has the lowest child mortality rate?
+    sql: >
+      SELECT region, AVG(avg_mortality_rate) AS avg_child_mortality
+      FROM DEV.ANALYTICS.AGG_REGION_DEVELOPMENT
+      WHERE avg_mortality_rate IS NOT NULL
+      GROUP BY region
+      ORDER BY avg_child_mortality ASC
+      LIMIT 1;
+
+  - name: high_income_countries_count
+    question: How many high income countries are there?
+    sql: >
+      SELECT COUNT(*) AS high_income_count
+      FROM DEV.ANALYTICS.FCT_COUNTRY_INDICATORS
+      WHERE gdp_bucket = 'High Income';
+
+  - name: africa_development_by_subregion
+    question: Compare development indicators across African subregions
+    sql: >
+      SELECT subregion, avg_gdp_per_capita, avg_life_expectancy,
+             avg_mortality_rate, total_population
+      FROM DEV.ANALYTICS.AGG_REGION_DEVELOPMENT
+      WHERE region = 'Africa'
+      ORDER BY avg_gdp_per_capita DESC NULLS LAST;
+
+  - name: most_densely_populated
+    question: What are the 5 most densely populated countries?
+    sql: >
+      SELECT name, population_density, population, area
+      FROM DEV.ANALYTICS.FCT_COUNTRY_INDICATORS
+      WHERE population_density IS NOT NULL
+      ORDER BY population_density DESC
+      LIMIT 5;
+
+  - name: large_countries_low_income
+    question: Which large countries (100M+ population) are low or lower-middle income?
+    sql: >
+      SELECT name, population, gdp_per_capita, gdp_bucket
+      FROM DEV.ANALYTICS.FCT_COUNTRY_INDICATORS
+      WHERE is_large_country = TRUE
+        AND gdp_bucket IN ('Low Income', 'Lower Middle')
+      ORDER BY population DESC NULLS LAST;

@@ -1,0 +1,242 @@
+name: Promote to PROD (Manual Approval Required)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmed:
+        description: 'Type "promote" to confirm PROD deployment'
+        required: true
+        default: ''
+
+jobs:
+  # ─────────────────────────────────────────────────────────────
+  # Guard: reject if confirmation word not entered
+  # ─────────────────────────────────────────────────────────────
+  check-confirmation:
+    name: Verify confirmation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm intent
+        run: |
+          if [ "${{ github.event.inputs.confirmed }}" != "promote" ]; then
+            echo "❌ Confirmation required. Re-run and type 'promote' in the input field."
+            exit 1
+          fi
+          echo "✅ Confirmed — proceeding to PROD promotion."
+
+  # ─────────────────────────────────────────────────────────────
+  # Job 1: Verify TEST is clean before touching PROD
+  # ─────────────────────────────────────────────────────────────
+  dbt-test-test-env:
+    name: dbt test (TEST — pre-promotion gate)
+    runs-on: ubuntu-latest
+    needs: check-confirmation
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dbt-snowflake
+        run: pip install dbt-snowflake
+
+      - name: Write profiles.yml
+        run: |
+          mkdir -p ~/.dbt
+          cat > ~/.dbt/profiles.yml << 'EOF'
+          snowflake:
+            target: dev
+            outputs:
+              dev:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: DEV
+                schema: RAW
+                threads: 4
+              test:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: TEST
+                schema: RAW
+                threads: 4
+              prod:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: PROD
+                schema: RAW
+                threads: 4
+          EOF
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
+
+      - name: dbt test (TEST)
+        working-directory: ${{ github.workspace }}/transform/data_platform
+        run: dbt test --target test
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
+
+  # ─────────────────────────────────────────────────────────────
+  # Job 2: Build and smoke-test all models in PROD
+  #         Only runs if TEST gate passes
+  # ─────────────────────────────────────────────────────────────
+  promote-to-prod:
+    name: dbt run (PROD)
+    runs-on: ubuntu-latest
+    needs: dbt-test-test-env
+    environment: production
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dbt-snowflake
+        run: pip install dbt-snowflake
+
+      - name: Write profiles.yml
+        run: |
+          mkdir -p ~/.dbt
+          cat > ~/.dbt/profiles.yml << 'EOF'
+          snowflake:
+            target: dev
+            outputs:
+              dev:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: DEV
+                schema: RAW
+                threads: 4
+              test:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: TEST
+                schema: RAW
+                threads: 4
+              prod:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: PROD
+                schema: RAW
+                threads: 4
+          EOF
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
+
+      - name: dbt run (PROD)
+        working-directory: ${{ github.workspace }}/transform/data_platform
+        run: dbt run --target prod
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
+
+      - name: dbt test (PROD — smoke test)
+        working-directory: ${{ github.workspace }}/transform/data_platform
+        run: dbt test --target prod
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
+
+  # ─────────────────────────────────────────────────────────────
+  # Job: Deploy Streamlit apps to PROD
+  #      Only runs after dbt PROD promotion succeeds
+  # ─────────────────────────────────────────────────────────────
+  deploy-streamlit-prod:
+    name: Deploy Streamlit apps (PROD)
+    runs-on: ubuntu-latest
+    needs: promote-to-prod
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Snowflake CLI
+        run: pip install snowflake-cli
+
+      - name: Write Snowflake CLI config
+        run: |
+          mkdir -p ~/.snowflake
+          cat > ~/.snowflake/config.toml << 'EOF'
+          [connections.default]
+          account = "${{ secrets.SNOWFLAKE_ACCOUNT }}"
+          user = "${{ secrets.SNOWFLAKE_USER }}"
+          password = "${{ secrets.SNOWFLAKE_PASSWORD }}"
+          role = "ACCOUNTADMIN"
+          warehouse = "COMPUTE_WH"
+          database = "PROD"
+          EOF
+          chmod 0600 ~/.snowflake/config.toml
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+
+      - name: Create stages (idempotent)
+        run: |
+          snow sql -q "CREATE STAGE IF NOT EXISTS ANALYTICS.STREAMLIT_STAGE ENCRYPTION=(TYPE='SNOWFLAKE_SSE');" --database PROD
+          snow sql -q "CREATE STAGE IF NOT EXISTS ANALYTICS.CORTEX_STAGE ENCRYPTION=(TYPE='SNOWFLAKE_SSE');" --database PROD
+        env: &sf_env_prod
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+
+      - name: Upload app files to stage
+        run: |
+          snow stage copy dashboard/sis_app.py @ANALYTICS.STREAMLIT_STAGE/ --database PROD --overwrite
+          snow stage copy dashboard/environment.yml @ANALYTICS.STREAMLIT_STAGE/ --database PROD --overwrite
+          snow stage copy dashboard/cortex_semantic_model.yaml @ANALYTICS.CORTEX_STAGE/ --database PROD --overwrite
+        env: *sf_env_prod
+
+      - name: Create or replace Streamlit app
+        run: |
+          snow sql -q "CREATE OR REPLACE STREAMLIT ANALYTICS.GLOBAL_DEVELOPMENT_DASHBOARD ROOT_LOCATION='@ANALYTICS.STREAMLIT_STAGE' MAIN_FILE='sis_app.py' QUERY_WAREHOUSE=COMPUTE_WH;" --database PROD
+        env: *sf_env_prod

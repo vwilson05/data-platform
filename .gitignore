@@ -1,0 +1,11 @@
+.dlt/
+.env
+*.pyc
+__pycache__/
+transform/data_platform/target/
+transform/data_platform/logs/
+*.egg-info/
+dist/
+build/
+.venv/
+output/bundle/

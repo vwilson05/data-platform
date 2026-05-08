@@ -1,0 +1,128 @@
+version: 2
+
+models:
+  - name: stg_countries
+    description: >
+      Cleaned and type-cast staging view over DEV.RAW.RAW_COUNTRIES. This model is the
+      single source of truth for country reference data within the dbt project — all
+      downstream mart models build from this layer. Transformations applied: column
+      renaming to snake_case, type casting (population → INTEGER, area → FLOAT),
+      uppercasing of ISO codes, trimming of text fields, null-safe capital parsing, and
+      addition of dbt audit metadata columns.
+
+      Note: the REST Countries API fields independent, un_member, currencies, and
+      languages were not captured as structured columns by the dlt loader — currencies
+      and languages were flattened into hundreds of individual columns
+      (e.g. CURRENCIES__USD__NAME) and independent/un_member were not loaded. These
+      fields are therefore absent from this model.
+
+      Materialization: view (DEV.STAGING)
+      Source: DEV.RAW.RAW_COUNTRIES via source('raw', 'raw_countries')
+    columns:
+      - name: cca2
+        description: >
+          ISO 3166-1 alpha-2 two-letter country code, uppercased and trimmed.
+          Primary key of this model — unique per country/territory.
+          Examples: 'US', 'GB', 'DE', 'JP'
+        tests:
+          - not_null
+          - unique
+      - name: cca3
+        description: >
+          ISO 3166-1 alpha-3 three-letter country code, uppercased and trimmed.
+          Examples: 'USA', 'GBR', 'DEU', 'JPN'
+        tests:
+          - not_null
+      - name: name
+        description: >
+          Common country name, whitespace-trimmed.
+          Examples: 'United States', 'Germany', 'Japan'
+        tests:
+          - not_null
+      - name: official_name
+        description: >
+          Official/formal country name, whitespace-trimmed. May differ significantly
+          from the common name.
+          Examples: 'United States of America', 'Federal Republic of Germany'
+      - name: region
+        description: >
+          Broad world region the country belongs to.
+          Known values: 'Africa', 'Americas', 'Antarctic', 'Asia', 'Europe', 'Oceania'
+      - name: subregion
+        description: >
+          More granular sub-region within the world region. May be null for some
+          territories (e.g. Antarctic).
+          Examples: 'Western Europe', 'South America', 'Southeast Asia'
+      - name: capital
+        description: >
+          Primary capital city name, null-safe (empty strings coerced to null).
+          Some territories (e.g. uninhabited islands) have no capital.
+      - name: population
+        description: >
+          Estimated country population cast to INTEGER.
+          Ranges from 0 (uninhabited territories) to ~1.4 billion (China/India).
+        tests:
+          - not_null
+      - name: area
+        description: >
+          Country land area in square kilometres, cast to FLOAT.
+          May be null for some territories. Ranges from near-zero to ~17M km² (Russia).
+      - name: _loaded_at
+        description: >
+          UTC timestamp when this row was originally written to DEV.RAW by the dlt
+          ingestion pipeline. Sourced from the loaded_at column in raw.
+        tests:
+          - not_null
+      - name: _dbt_updated_at
+        description: >
+          UTC timestamp set by dbt at the time this model was last materialized,
+          using current_timestamp(). Refreshed on every dbt run.
+        tests:
+          - not_null
+
+  - name: stg_world_bank_indicators
+    description: >
+      Cleaned and filtered staging view over DEV.RAW.RAW_WORLD_BANK_INDICATORS.
+      This model filters out World Bank regional aggregate codes (e.g. 'WLD', 'EAP',
+      'SSA') by inner-joining to stg_countries — only rows with a valid ISO 3166-1
+      alpha-3 code that exists in our countries dimension are retained. An additional
+      regex guard ensures no numeric codes slip through.
+
+      The data remains in long/tall format (one row per country × indicator). Pivoting
+      to wide format happens in fct_country_indicators.
+
+      Indicators: NY.GDP.PCAP.CD (GDP per capita), SP.POP.TOTL (population),
+      SP.DYN.LE00.IN (life expectancy), SH.DYN.MORT (under-5 mortality),
+      SE.ADT.LITR.ZS (adult literacy — sparse, ~54 countries only)
+
+      Materialization: view (DEV.STAGING)
+      Source: DEV.RAW.RAW_WORLD_BANK_INDICATORS via source('raw', 'raw_world_bank_indicators')
+    columns:
+      - name: cca3
+        description: >
+          ISO 3166-1 alpha-3 three-letter country code, validated against stg_countries.
+          World Bank regional aggregate codes have been removed.
+        tests:
+          - not_null
+      - name: country_name
+        description: "Country name as returned by the World Bank API"
+      - name: indicator_code
+        description: >
+          World Bank indicator code. Values in this model:
+            NY.GDP.PCAP.CD — GDP per capita (current USD)
+            SP.POP.TOTL    — Total population
+            SP.DYN.LE00.IN — Life expectancy at birth (years)
+            SH.DYN.MORT    — Under-5 mortality rate (per 1,000 live births)
+            SE.ADT.LITR.ZS — Adult literacy rate (% ages 15+)
+        tests:
+          - not_null
+      - name: indicator_name
+        description: "Human-readable World Bank indicator name"
+      - name: value
+        description: >
+          Indicator value cast to FLOAT. Nullable — not all countries report every
+          indicator. Literacy rate has the lowest coverage (~54 countries).
+      - name: year
+        description: "Calendar year the indicator value was recorded, cast to INT"
+      - name: loaded_at
+        description: "UTC timestamp when this row was written to DEV.RAW by dlt"

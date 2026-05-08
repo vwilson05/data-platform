@@ -1,0 +1,364 @@
+name: Daily Pipeline — ingest → DEV → TEST → PROD
+
+on:
+  schedule:
+    - cron: '0 7 * * *'   # 07:00 UTC / midnight Pacific
+  workflow_dispatch:
+
+jobs:
+  # ─────────────────────────────────────────────────────────────
+  # Job 1: dlt ingestion — REST Countries + World Bank → DEV.RAW
+  # ─────────────────────────────────────────────────────────────
+  ingest:
+    name: dlt ingestion (DEV.RAW)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install ingestion dependencies
+        run: pip install -r ingestion/requirements.txt snowflake-connector-python
+
+      - name: Write dlt secrets.toml
+        run: |
+          mkdir -p ~/.dlt
+          cat > ~/.dlt/secrets.toml << EOF
+          [destination.snowflake.credentials]
+          database = "DEV"
+          password = "${SNOWFLAKE_PASSWORD}"
+          username = "${SNOWFLAKE_USER}"
+          host = "${SNOWFLAKE_ACCOUNT}"
+          warehouse = "DLT_WH"
+          role = "ACCOUNTADMIN"
+          EOF
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+
+      - name: Run countries pipeline
+        working-directory: ${{ github.workspace }}/ingestion
+        run: python3.11 countries_pipeline.py
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
+          DLT_TRIGGERED_BY: ${{ github.event_name == 'schedule' && 'github-actions-scheduled' || 'github-actions-manual' }}
+
+      - name: Run World Bank pipeline
+        working-directory: ${{ github.workspace }}/ingestion
+        run: python3.11 worldbank_pipeline.py
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
+          DLT_TRIGGERED_BY: ${{ github.event_name == 'schedule' && 'github-actions-scheduled' || 'github-actions-manual' }}
+
+  # ─────────────────────────────────────────────────────────────
+  # Job 2: dbt build + test on DEV
+  # ─────────────────────────────────────────────────────────────
+  dbt-dev:
+    name: dbt run + test (DEV)
+    runs-on: ubuntu-latest
+    needs: ingest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dbt-snowflake
+        run: pip install dbt-snowflake
+
+      - name: Write profiles.yml
+        run: |
+          mkdir -p ~/.dbt
+          cat > ~/.dbt/profiles.yml << 'EOF'
+          snowflake:
+            target: dev
+            outputs:
+              dev:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: DEV
+                schema: RAW
+                threads: 4
+              test:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: TEST
+                schema: RAW
+                threads: 4
+              prod:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: PROD
+                schema: RAW
+                threads: 4
+          EOF
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+
+      - name: dbt run (DEV)
+        working-directory: ${{ github.workspace }}/transform/data_platform
+        run: dbt run --target dev
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          DBT_TRIGGERED_BY: ${{ github.event_name == 'schedule' && 'github-actions-scheduled' || 'github-actions-manual' }}
+
+      - name: dbt test (DEV)
+        working-directory: ${{ github.workspace }}/transform/data_platform
+        run: dbt test --target dev
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          DBT_TRIGGERED_BY: ${{ github.event_name == 'schedule' && 'github-actions-scheduled' || 'github-actions-manual' }}
+
+  # ─────────────────────────────────────────────────────────────
+  # Job 3: Promote to TEST
+  # ─────────────────────────────────────────────────────────────
+  dbt-test-env:
+    name: dbt run + test (TEST)
+    runs-on: ubuntu-latest
+    needs: dbt-dev
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dbt-snowflake
+        run: pip install dbt-snowflake
+
+      - name: Write profiles.yml
+        run: |
+          mkdir -p ~/.dbt
+          cat > ~/.dbt/profiles.yml << 'EOF'
+          snowflake:
+            target: dev
+            outputs:
+              dev:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: DEV
+                schema: RAW
+                threads: 4
+              test:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: TEST
+                schema: RAW
+                threads: 4
+              prod:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: PROD
+                schema: RAW
+                threads: 4
+          EOF
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+
+      - name: dbt run (TEST)
+        working-directory: ${{ github.workspace }}/transform/data_platform
+        run: dbt run --target test
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          DBT_TRIGGERED_BY: ${{ github.event_name == 'schedule' && 'github-actions-scheduled' || 'github-actions-manual' }}
+
+      - name: dbt test (TEST)
+        working-directory: ${{ github.workspace }}/transform/data_platform
+        run: dbt test --target test
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          DBT_TRIGGERED_BY: ${{ github.event_name == 'schedule' && 'github-actions-scheduled' || 'github-actions-manual' }}
+
+  # ─────────────────────────────────────────────────────────────
+  # Job 4: Promote to PROD — auto-approved on scheduled runs
+  # ─────────────────────────────────────────────────────────────
+  dbt-prod:
+    name: dbt run + test (PROD)
+    runs-on: ubuntu-latest
+    needs: dbt-test-env
+    environment: production
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dbt-snowflake
+        run: pip install dbt-snowflake
+
+      - name: Write profiles.yml
+        run: |
+          mkdir -p ~/.dbt
+          cat > ~/.dbt/profiles.yml << 'EOF'
+          snowflake:
+            target: dev
+            outputs:
+              dev:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: DEV
+                schema: RAW
+                threads: 4
+              test:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: TEST
+                schema: RAW
+                threads: 4
+              prod:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: PROD
+                schema: RAW
+                threads: 4
+          EOF
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+
+      - name: dbt run (PROD)
+        working-directory: ${{ github.workspace }}/transform/data_platform
+        run: dbt run --target prod
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          DBT_TRIGGERED_BY: ${{ github.event_name == 'schedule' && 'github-actions-scheduled' || 'github-actions-manual' }}
+
+      - name: dbt test (PROD — smoke test)
+        working-directory: ${{ github.workspace }}/transform/data_platform
+        run: dbt test --target prod
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          DBT_TRIGGERED_BY: ${{ github.event_name == 'schedule' && 'github-actions-scheduled' || 'github-actions-manual' }}
+
+  # ─────────────────────────────────────────────────────────────
+  # Job 5: Telegram notification — always runs, reports outcome
+  # ─────────────────────────────────────────────────────────────
+  notify:
+    name: Telegram notification
+    runs-on: ubuntu-latest
+    needs: [ingest, dbt-dev, dbt-test-env, dbt-prod]
+    if: always()
+
+    steps:
+      - name: Send result to Victor
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          INGEST_RESULT: ${{ needs.ingest.result }}
+          DBT_DEV_RESULT: ${{ needs.dbt-dev.result }}
+          DBT_TEST_RESULT: ${{ needs.dbt-test-env.result }}
+          DBT_PROD_RESULT: ${{ needs.dbt-prod.result }}
+          RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          emoji() {
+            case "$1" in
+              success)   echo "✅" ;;
+              failure)   echo "❌" ;;
+              skipped)   echo "⏭" ;;
+              cancelled) echo "🚫" ;;
+              *)         echo "❓" ;;
+            esac
+          }
+
+          if [ "$INGEST_RESULT" = "success" ] && \
+             [ "$DBT_DEV_RESULT" = "success" ] && \
+             [ "$DBT_TEST_RESULT" = "success" ] && \
+             [ "$DBT_PROD_RESULT" = "success" ]; then
+            HEADLINE="✅ Daily pipeline complete"
+          else
+            HEADLINE="❌ Daily pipeline FAILED"
+          fi
+
+          DATE=$(date -u '+%Y-%m-%d')
+
+          MSG="${HEADLINE} (${DATE})
+
+          $(emoji $INGEST_RESULT) Ingestion — dlt (countries + World Bank)
+          $(emoji $DBT_DEV_RESULT) dbt DEV — run + test
+          $(emoji $DBT_TEST_RESULT) dbt TEST — run + test
+          $(emoji $DBT_PROD_RESULT) dbt PROD — run + test
+
+          ${RUN_URL}"
+
+          echo "$MSG" | jq -Rs --arg cid "${{ secrets.TELEGRAM_CHAT_ID }}" '{chat_id: $cid, text: ., disable_web_page_preview: true}' \
+            > /tmp/tg_payload.json
+
+          curl -s -X POST \
+            "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+            -H "Content-Type: application/json" \
+            -d @/tmp/tg_payload.json | jq .

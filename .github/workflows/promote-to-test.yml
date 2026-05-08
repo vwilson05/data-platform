@@ -1,0 +1,250 @@
+name: dbt Test + Promote to TEST
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  # ─────────────────────────────────────────────────────────────
+  # Job 0: Lint Streamlit dashboards
+  #   - Python syntax check (py_compile)
+  #   - Guard against session.sql(params=...) — unsupported in Snowpark
+  # ─────────────────────────────────────────────────────────────
+  dashboard-lint:
+    name: Lint dashboard/*.py
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Syntax check (py_compile)
+        run: |
+          for f in dashboard/*.py; do
+            echo "Checking $f..."
+            python -m py_compile "$f" && echo "  OK" || { echo "  FAILED"; exit 1; }
+          done
+
+      - name: Guard against session.sql(params=) anti-pattern
+        run: |
+          if grep -rn "session\.sql(" dashboard/ | grep -q "params="; then
+            echo ""
+            echo "ERROR: session.sql() does not support params= in Snowpark (it's DB-API, not Snowpark)."
+            echo "Use the _esc() helper and f-string interpolation instead."
+            echo ""
+            grep -rn "session\.sql(" dashboard/ | grep "params="
+            exit 1
+          fi
+          echo "No session.sql(params=) patterns found — OK"
+
+  # ─────────────────────────────────────────────────────────────
+  # Job 1: Run dbt tests against DEV to verify source data quality
+  # ─────────────────────────────────────────────────────────────
+  dbt-test:
+    name: dbt test (DEV)
+    runs-on: ubuntu-latest
+    needs: dashboard-lint
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dbt-snowflake
+        run: pip install dbt-snowflake
+
+      - name: Write profiles.yml
+        run: |
+          mkdir -p ~/.dbt
+          cat > ~/.dbt/profiles.yml << 'EOF'
+          snowflake:
+            target: dev
+            outputs:
+              dev:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: DEV
+                schema: RAW
+                threads: 4
+              test:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: TEST
+                schema: RAW
+                threads: 4
+          EOF
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
+
+      - name: dbt debug
+        working-directory: ${{ github.workspace }}/transform/data_platform
+        run: dbt debug
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
+
+      - name: dbt test (DEV)
+        working-directory: ${{ github.workspace }}/transform/data_platform
+        run: dbt test --target dev
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
+
+  # ─────────────────────────────────────────────────────────────
+  # Job 2: Promote — build all dbt models in TEST
+  #         Only runs if dbt-test passes
+  # ─────────────────────────────────────────────────────────────
+  promote-to-test:
+    name: dbt run (TEST)
+    runs-on: ubuntu-latest
+    needs: dbt-test
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dbt-snowflake
+        run: pip install dbt-snowflake
+
+      - name: Write profiles.yml
+        run: |
+          mkdir -p ~/.dbt
+          cat > ~/.dbt/profiles.yml << 'EOF'
+          snowflake:
+            target: dev
+            outputs:
+              dev:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: DEV
+                schema: RAW
+                threads: 4
+              test:
+                type: snowflake
+                account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+                user: "{{ env_var('SNOWFLAKE_USER') }}"
+                password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+                role: ACCOUNTADMIN
+                warehouse: DBT_WH
+                database: TEST
+                schema: RAW
+                threads: 4
+          EOF
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
+
+      - name: dbt run (TEST)
+        working-directory: ${{ github.workspace }}/transform/data_platform
+        run: dbt run --target test
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
+
+      - name: dbt test (TEST — post-run smoke test)
+        working-directory: ${{ github.workspace }}/transform/data_platform
+        run: dbt test --target test
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+          SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
+
+  # ─────────────────────────────────────────────────────────────
+  # Job 3: Deploy Streamlit apps to TEST
+  #         Only runs if dbt promotion succeeded
+  # ─────────────────────────────────────────────────────────────
+  deploy-streamlit-test:
+    name: Deploy Streamlit apps (TEST)
+    runs-on: ubuntu-latest
+    needs: promote-to-test
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Snowflake CLI
+        run: pip install snowflake-cli
+
+      - name: Write Snowflake CLI config
+        run: |
+          mkdir -p ~/.snowflake
+          cat > ~/.snowflake/config.toml << 'EOF'
+          [connections.default]
+          account = "${{ secrets.SNOWFLAKE_ACCOUNT }}"
+          user = "${{ secrets.SNOWFLAKE_USER }}"
+          password = "${{ secrets.SNOWFLAKE_PASSWORD }}"
+          role = "ACCOUNTADMIN"
+          warehouse = "COMPUTE_WH"
+          database = "TEST"
+          EOF
+          chmod 0600 ~/.snowflake/config.toml
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+
+      - name: Create stages (idempotent)
+        run: |
+          snow sql -q "CREATE STAGE IF NOT EXISTS ANALYTICS.STREAMLIT_STAGE ENCRYPTION=(TYPE='SNOWFLAKE_SSE');" --database TEST
+          snow sql -q "CREATE STAGE IF NOT EXISTS ANALYTICS.CORTEX_STAGE ENCRYPTION=(TYPE='SNOWFLAKE_SSE');" --database TEST
+        env: &sf_env_test
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+
+      - name: Upload app files to stage
+        run: |
+          snow stage copy dashboard/sis_app.py @ANALYTICS.STREAMLIT_STAGE/ --database TEST --overwrite
+          snow stage copy dashboard/environment.yml @ANALYTICS.STREAMLIT_STAGE/ --database TEST --overwrite
+          snow stage copy dashboard/cortex_semantic_model.yaml @ANALYTICS.CORTEX_STAGE/ --database TEST --overwrite
+        env: *sf_env_test
+
+      - name: Create or replace Streamlit app
+        run: |
+          snow sql -q "CREATE OR REPLACE STREAMLIT ANALYTICS.GLOBAL_DEVELOPMENT_DASHBOARD ROOT_LOCATION='@ANALYTICS.STREAMLIT_STAGE' MAIN_FILE='sis_app.py' QUERY_WAREHOUSE=COMPUTE_WH;" --database TEST
+        env: *sf_env_test

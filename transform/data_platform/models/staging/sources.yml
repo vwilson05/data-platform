@@ -1,0 +1,83 @@
+version: 2
+
+sources:
+  - name: raw
+    database: DEV
+    schema: RAW
+    description: >
+      Raw data landing zone for the data platform. Data is loaded from external APIs
+      and third-party systems using dlt (data load tool). dlt normalizes nested JSON
+      structures into flat relational tables, appending dlt system columns (_dlt_load_id,
+      _dlt_id) and a loaded_at timestamp. No transformations are applied at this layer —
+      data is stored as-is for full auditability and reprocessing.
+    tables:
+      - name: raw_countries
+        description: >
+          Raw country reference data loaded from the REST Countries API (restcountries.com).
+          Contains 250 rows — one per sovereign state and territory. Originally nested JSON
+          fields (currencies, languages) were flattened by dlt into individual columns
+          (e.g. CURRENCIES__USD__NAME, LANGUAGES__ENG). The boolean flags independent and
+          un_member were not captured in the current load and are absent from this table.
+          Loaded via the ingestion/countries pipeline at ~/data-platform/ingestion/.
+        columns:
+          - name: name
+            description: "Common country name as returned by the REST Countries API"
+          - name: official_name
+            description: "Official/formal country name (e.g. 'United States of America')"
+          - name: cca2
+            description: "ISO 3166-1 alpha-2 two-letter country code (e.g. 'US', 'GB')"
+          - name: cca3
+            description: "ISO 3166-1 alpha-3 three-letter country code (e.g. 'USA', 'GBR')"
+          - name: region
+            description: "Broad world region the country belongs to (e.g. 'Africa', 'Americas', 'Europe')"
+          - name: subregion
+            description: "More granular sub-region within the world region (e.g. 'Western Europe', 'South America')"
+          - name: population
+            description: "Estimated country population as an integer"
+          - name: area
+            description: "Country land area in square kilometres as a float"
+          - name: capital
+            description: "Name of the primary capital city. May be null for some territories"
+          - name: loaded_at
+            description: "UTC timestamp when this row was written to the raw table by dlt"
+          - name: _dlt_load_id
+            description: "dlt system column — unique identifier for the load batch"
+          - name: _dlt_id
+            description: "dlt system column — unique row identifier within a load"
+
+      - name: raw_world_bank_indicators
+        description: >
+          Raw World Bank development indicator data loaded from the World Bank API.
+          Contains 1,305 rows in long/tall format — one row per (country, indicator)
+          combination. Covers 261 distinct cca3 codes (including World Bank regional
+          aggregates such as 'WLD', 'EAP', 'SSA') across 5 development indicators.
+          Regional aggregates are filtered out in the staging layer.
+
+          Indicators loaded:
+            NY.GDP.PCAP.CD — GDP per capita (current USD)
+            SP.POP.TOTL    — Total population
+            SP.DYN.LE00.IN — Life expectancy at birth (years)
+            SH.DYN.MORT    — Under-5 mortality rate (per 1,000 live births)
+            SE.ADT.LITR.ZS — Adult literacy rate (% ages 15+) — low coverage (~54 countries)
+        columns:
+          - name: cca3
+            description: >
+              ISO 3166-1 alpha-3 country code as used by the World Bank. May include
+              non-standard World Bank regional aggregate codes (e.g. 'WLD', 'EAP').
+              Filtered to valid country codes in stg_world_bank_indicators.
+          - name: country_name
+            description: "Country name as returned by the World Bank API"
+          - name: indicator_code
+            description: "World Bank indicator code (e.g. 'NY.GDP.PCAP.CD')"
+          - name: indicator_name
+            description: "Human-readable indicator name"
+          - name: value
+            description: "Indicator value as a float. Nullable — some countries have no data for certain indicators"
+          - name: year
+            description: "Year the indicator value was recorded"
+          - name: loaded_at
+            description: "UTC timestamp when this row was written to the raw table by dlt"
+          - name: _dlt_load_id
+            description: "dlt system column — unique identifier for the load batch"
+          - name: _dlt_id
+            description: "dlt system column — unique row identifier within a load"

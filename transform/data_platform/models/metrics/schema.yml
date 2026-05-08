@@ -1,0 +1,158 @@
+version: 2
+
+models:
+  - name: metric_global_summary
+    description: >
+      Single-row global KPI summary across all 250 countries. Aggregates
+      fct_country_indicators into headline figures suitable for dashboard
+      scorecards and executive reporting. All averages exclude nulls (countries
+      with no data for that indicator are not counted in the denominator).
+      Materialized as TABLE in DEV.METRICS.
+    columns:
+      - name: total_countries
+        description: "Total number of country rows in fct_country_indicators (250)"
+        tests:
+          - not_null
+      - name: countries_with_gdp_data
+        description: "Count of countries with a non-null gdp_per_capita value"
+        tests:
+          - not_null
+      - name: global_avg_gdp_per_capita
+        description: "Average GDP per capita (USD) across all countries with data"
+      - name: global_avg_life_expectancy
+        description: "Average life expectancy at birth (years) across all countries with data"
+      - name: global_avg_mortality_rate
+        description: "Average under-5 mortality rate (per 1,000 live births) across countries with data"
+      - name: global_avg_literacy_rate
+        description: "Average adult literacy rate (%) — low coverage, ~54 countries"
+      - name: global_total_population
+        description: "Sum of World Bank population across all countries with population data"
+      - name: pct_high_income
+        description: "% of countries with GDP data that are in the 'High Income' bucket (gdp_per_capita ≥ $40,000)"
+      - name: pct_low_income
+        description: "% of countries with GDP data that are in the 'Low Income' bucket (gdp_per_capita < $2,000)"
+
+  - name: metric_income_distribution
+    description: >
+      One row per GDP income tier showing the distribution of countries across
+      income buckets with associated health and population metrics. Countries
+      without GDP data (null gdp_bucket) are excluded. Useful for understanding
+      how health outcomes and population size vary across income levels.
+      Materialized as TABLE in DEV.METRICS.
+      Grain: one row per gdp_bucket (4 rows: High Income, Upper Middle, Lower Middle, Low Income).
+    columns:
+      - name: gdp_bucket
+        description: "Income tier: 'High Income', 'Upper Middle', 'Lower Middle', or 'Low Income'"
+        tests:
+          - not_null
+          - unique
+      - name: country_count
+        description: "Number of countries in this income tier"
+        tests:
+          - not_null
+      - name: pct_of_total
+        description: "Share of countries-with-GDP-data in this income tier (%)"
+        tests:
+          - not_null
+      - name: avg_life_expectancy
+        description: "Average life expectancy at birth (years) for countries in this tier"
+      - name: avg_mortality_rate
+        description: "Average under-5 mortality rate (per 1,000) for countries in this tier"
+      - name: total_population
+        description: "Total population across all countries in this income tier"
+
+  - name: metric_regional_benchmarks
+    description: >
+      One row per world region (Africa, Americas, Antarctic, Asia, Europe, Oceania)
+      with aggregate development metrics. Subregion detail is collapsed up — values
+      are averages of subregion averages from agg_region_development. Includes
+      rank columns for GDP and life expectancy, useful for relative positioning
+      dashboards and league tables.
+      Materialized as TABLE in DEV.METRICS.
+      Grain: one row per region (6 rows).
+    columns:
+      - name: region
+        description: "World region name"
+        tests:
+          - not_null
+          - unique
+      - name: country_count
+        description: "Total number of countries in the region (sum across subregions)"
+        tests:
+          - not_null
+      - name: total_population
+        description: "Total World Bank population for the region"
+      - name: avg_gdp_per_capita
+        description: "Average of subregion avg_gdp_per_capita values for the region (USD)"
+      - name: avg_life_expectancy
+        description: "Average of subregion avg_life_expectancy values for the region (years)"
+      - name: avg_mortality_rate
+        description: "Average of subregion avg_mortality_rate values for the region"
+      - name: gdp_rank
+        description: "Region rank by avg_gdp_per_capita descending (1 = highest). Nulls ranked last."
+        tests:
+          - not_null
+      - name: life_expectancy_rank
+        description: "Region rank by avg_life_expectancy descending (1 = highest). Nulls ranked last."
+        tests:
+          - not_null
+
+  - name: metric_development_extremes
+    description: >
+      Top 10 and bottom 10 countries for three development metrics: gdp_per_capita,
+      life_expectancy, and mortality_rate_under5. Built by UNION ALL of six ranked
+      CTEs (top + bottom per metric), then filtered to rank <= 10. The 'top' extreme
+      for mortality_rate_under5 means the worst (highest) mortality, not the best.
+      Useful for identifying outliers, peer comparisons, and highlighting development gaps.
+      Materialized as TABLE in DEV.METRICS.
+      Grain: up to 60 rows (6 metric×extreme combos × 10 ranks). May be less if countries
+      appear in multiple extremes.
+    columns:
+      - name: metric_name
+        description: "Which indicator: 'gdp_per_capita', 'life_expectancy', or 'mortality_rate_under5'"
+        tests:
+          - not_null
+      - name: extreme_type
+        description: "'top' = highest values, 'bottom' = lowest values"
+        tests:
+          - not_null
+      - name: rank_position
+        description: "Rank within this metric+extreme combination (1 = most extreme)"
+        tests:
+          - not_null
+      - name: cca3
+        description: "ISO 3166-1 alpha-3 country code"
+        tests:
+          - not_null
+      - name: name
+        description: "Country name"
+        tests:
+          - not_null
+      - name: region
+        description: "World region of the country"
+      - name: metric_value
+        description: "The raw value of the metric for this country"
+
+  - name: metric_data_coverage
+    description: >
+      Data quality summary showing how many countries have non-null data for each
+      World Bank indicator in fct_country_indicators. Useful for understanding the
+      reliability and completeness of each metric before using it in analysis.
+      Materialized as TABLE in DEV.METRICS.
+      Grain: one row per indicator (5 rows).
+    columns:
+      - name: indicator_name
+        description: "Indicator column name as it appears in fct_country_indicators"
+        tests:
+          - not_null
+          - unique
+      - name: countries_with_data
+        description: "Number of countries with a non-null value for this indicator"
+        tests:
+          - not_null
+      - name: pct_coverage
+        description: "Coverage as a percentage of total countries (250)"
+        tests:
+          - not_null
+      - name: global_avg
+        description: "Average value across all countries with non-null data for this indicator"

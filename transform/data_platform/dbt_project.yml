@@ -1,0 +1,32 @@
+name: 'data_platform'
+version: '1.0.0'
+config-version: 2
+
+profile: 'snowflake'
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+target-path: "target"
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+models:
+  data_platform:
+    staging:
+      +schema: STAGING
+      +materialized: view
+    marts:
+      +schema: ANALYTICS
+      +materialized: table
+    metrics:
+      +schema: METRICS
+      +materialized: table
+
+on-run-end:
+  - "{{ log_run_results() }}"

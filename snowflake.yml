@@ -1,0 +1,14 @@
+definition_version: "2"
+
+entities:
+  global_dev_dashboard:
+    type: streamlit
+    identifier:
+      name: GLOBAL_DEVELOPMENT_DASHBOARD
+      schema: ANALYTICS
+    main_file: dashboard/sis_app.py
+    stage: ANALYTICS.STREAMLIT
+    query_warehouse: COMPUTE_WH
+    artifacts:
+      - dashboard/sis_app.py
+      - dashboard/environment.yml
